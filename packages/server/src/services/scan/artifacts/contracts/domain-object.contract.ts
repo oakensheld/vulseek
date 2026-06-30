@@ -634,6 +634,22 @@ export const finalAnalysisSchema = analysisSchema.extend({
 	fuzzEvidence: z.array(evidenceSchema),
 });
 
+export const pocGenerationSchema = z.object({
+	id: z.string().min(1),
+	candidateId: z.string().min(1),
+	analysisFingerprint: z.string().min(1),
+	result: z.enum(["generated", "not_applicable"]),
+	summary: z.string(),
+	reportPath: z.string().nullable(),
+	pocPath: z.string().nullable(),
+	reproductionSteps: z.array(z.string()),
+	prerequisites: z.array(z.string()),
+	expectedBehavior: z.string(),
+	safetyNotes: z.array(z.string()),
+	runtimeSeconds: z.number().nullable(),
+	status: scanTaskStatusSchema.optional(),
+});
+
 export const verificationSchema = z.object({
 	id: z.string().min(1),
 	// scanJobId: z.string().min(1),
@@ -708,5 +724,6 @@ export type AnalysisFeedbackEnvelope = z.infer<
 	typeof analysisFeedbackEnvelopeSchema
 >;
 export type FinalAnalysis = z.infer<typeof finalAnalysisSchema>;
+export type PocGeneration = z.infer<typeof pocGenerationSchema>;
 export type Verification = z.infer<typeof verificationSchema>;
 export type Triage = z.infer<typeof triageSchema>;

@@ -2,6 +2,14 @@
 # 开发环境 Dockerfile - 用于代码修改、调试和开发
 
 FROM node:20.16.0-slim AS base
+ARG HTTP_PROXY
+ARG HTTPS_PROXY
+ARG http_proxy
+ARG https_proxy
+ARG ALL_PROXY
+ARG all_proxy
+ARG NO_PROXY
+ARG no_proxy
 ENV PNPM_HOME="/pnpm"
 ENV PATH="$PNPM_HOME:$PATH"
 RUN corepack enable

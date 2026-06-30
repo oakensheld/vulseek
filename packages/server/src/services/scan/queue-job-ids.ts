@@ -40,6 +40,8 @@ export const buildKnownStageQueueJobIds = (input: {
 		case "analyze":
 		case "analyze-finding":
 			return dedupe([currentJobId, `analysis:${input.taskId}`]);
+		case "generate-poc":
+			return dedupe([currentJobId, `poc:${input.taskId}`]);
 		case "verify":
 		case "verify-finding":
 			return dedupe([currentJobId, `verification:${input.taskId}`]);

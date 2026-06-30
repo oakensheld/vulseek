@@ -28,6 +28,7 @@ export type CandidateVerificationStageInput = {
 	functionPath: string;
 	candidatePath: string;
 	analysisResultPath: string;
+	pocResultPath?: string | null;
 };
 
 export type CandidateVerificationStageOutput = Verification;
@@ -67,6 +68,7 @@ const buildCandidateVerificationPrompt = (
 		functionJsonPath: stageInput.functionPath,
 		candidateJsonPath: stageInput.candidatePath,
 		analysisResultJsonPath: stageInput.analysisResultPath,
+		pocResultJsonPath: stageInput.pocResultPath || "none",
 		taskDir: input.taskDirContainer,
 		reportPath: input.reportPath,
 		taskId: input.taskId,

@@ -324,6 +324,79 @@ export const getGlobalContainerEnvironmentPairs = () => {
 	);
 };
 
+const SCAN_RUNTIME_PROXY_HOST_ALIAS = "host.docker.internal";
+
+export const getScanRuntimeNetworkMode = () =>
+	process.env.DOKPLOY_SCAN_RUNTIME_NETWORK?.trim() === "host" ? "host" : "";
+
+const normalizeHostLocalProxyForContainer = (proxy: string) => {
+	if (getScanRuntimeNetworkMode() === "host") {
+		return proxy;
+	}
+	try {
+		const url = new URL(proxy);
+		if (
+			url.hostname === "127.0.0.1" ||
+			url.hostname === "localhost" ||
+			url.hostname === "::1" ||
+			url.hostname === "[::1]"
+		) {
+			url.hostname = SCAN_RUNTIME_PROXY_HOST_ALIAS;
+		}
+		return url.toString();
+	} catch {
+		return proxy
+			.replace(/\/\/127\.0\.0\.1(?=[:/]|$)/, `//${SCAN_RUNTIME_PROXY_HOST_ALIAS}`)
+			.replace(/\/\/localhost(?=[:/]|$)/, `//${SCAN_RUNTIME_PROXY_HOST_ALIAS}`)
+			.replace(/\/\/\[::1\](?=[:/]|$)/, `//${SCAN_RUNTIME_PROXY_HOST_ALIAS}`);
+	}
+};
+
+export const getScanRuntimeProxyValue = () => {
+	const configured =
+		process.env.DOKPLOY_SCAN_RUNTIME_PROXY?.trim() ||
+		process.env.DOKPLOY_SCAN_CHECKOUT_BUILD_PROXY?.trim() ||
+		"";
+	if (!configured) {
+		return "";
+	}
+	return normalizeHostLocalProxyForContainer(configured);
+};
+
+export const getScanRuntimeNoProxyValue = () =>
+	process.env.DOKPLOY_SCAN_RUNTIME_NO_PROXY?.trim() ||
+	process.env.DOKPLOY_SCAN_CHECKOUT_BUILD_NO_PROXY?.trim() ||
+	[
+		"localhost",
+		"127.0.0.1",
+		"::1",
+		"mirrors.ustc.edu.cn",
+		"mirrors.tuna.tsinghua.edu.cn",
+		"pypi.tuna.tsinghua.edu.cn",
+		"registry.npmmirror.com",
+	].join(",");
+
+export const getScanRuntimeProxyEnvironmentPairs = () => {
+	const proxy = getScanRuntimeProxyValue();
+	if (!proxy) {
+		return [];
+	}
+	const noProxy = getScanRuntimeNoProxyValue();
+	return [
+		`HTTP_PROXY=${proxy}`,
+		`HTTPS_PROXY=${proxy}`,
+		`http_proxy=${proxy}`,
+		`https_proxy=${proxy}`,
+		`NO_PROXY=${noProxy}`,
+		`no_proxy=${noProxy}`,
+	];
+};
+
+export const getScanRuntimeDockerHostGatewayArg = () =>
+	getScanRuntimeProxyValue() && getScanRuntimeNetworkMode() !== "host"
+		? `--add-host=${SCAN_RUNTIME_PROXY_HOST_ALIAS}:host-gateway`
+		: "";
+
 export const parseEnvironmentKeyValuePair = (
 	pair: string,
 ): [string, string] => {

@@ -55,6 +55,10 @@ export const SCAN_STAGE_METADATA = {
 		id: "critique-finding",
 		name: "Critique Finding",
 	},
+	pocGeneration: {
+		id: "generate-poc",
+		name: "Generate PoC",
+	},
 	verification: {
 		id: "verify-finding",
 		name: "Verify Finding",
@@ -91,6 +95,7 @@ export const LEGACY_SCAN_STAGE_DISPLAY_NAMES: Record<string, string> = {
 	"function-scan": "Scan Function",
 	analyze: "Analyze",
 	criticize: "Criticize",
+	"generate-poc": "Generate PoC",
 	verify: "Verify",
 	triage: "Triage",
 	"build-fuzzer": "Build Fuzzer",

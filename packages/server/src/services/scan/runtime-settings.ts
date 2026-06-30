@@ -11,6 +11,7 @@ export const FULL_SCAN_STAGE_IDS = [
 	SCAN_STAGE_IDS.functionScan,
 	SCAN_STAGE_IDS.analysis,
 	SCAN_STAGE_IDS.analysisCritic,
+	SCAN_STAGE_IDS.pocGeneration,
 	SCAN_STAGE_IDS.verification,
 	SCAN_STAGE_IDS.triage,
 ] as const;
@@ -26,6 +27,7 @@ export const RULE_SCAN_STAGE_IDS = [
 	SCAN_STAGE_IDS.fuzzBuild,
 	SCAN_STAGE_IDS.fuzzRun,
 	SCAN_STAGE_IDS.analysisCritic,
+	SCAN_STAGE_IDS.pocGeneration,
 	SCAN_STAGE_IDS.verification,
 	SCAN_STAGE_IDS.triage,
 ] as const;
@@ -35,6 +37,7 @@ export const DELTA_SCAN_STAGE_IDS = [
 	SCAN_STAGE_IDS.functionScan,
 	SCAN_STAGE_IDS.analysis,
 	SCAN_STAGE_IDS.analysisCritic,
+	SCAN_STAGE_IDS.pocGeneration,
 	SCAN_STAGE_IDS.verification,
 	SCAN_STAGE_IDS.triage,
 ] as const;

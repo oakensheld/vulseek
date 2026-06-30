@@ -9,7 +9,12 @@ import { Queue } from "bullmq";
 import { nanoid } from "nanoid";
 import { SandboxAgent } from "sandbox-agent";
 import { Agent, type Dispatcher } from "undici";
-import { getGlobalContainerEnvironmentPairs } from "../utils/docker/utils";
+import {
+	getGlobalContainerEnvironmentPairs,
+	getScanRuntimeDockerHostGatewayArg,
+	getScanRuntimeNetworkMode,
+	getScanRuntimeProxyEnvironmentPairs,
+} from "../utils/docker/utils";
 import { execAsync } from "../utils/process/execAsync";
 import { getAgentProfileById } from "./ai";
 import { findApplicationById } from "./application";
@@ -30,6 +35,8 @@ import {
 	finalAnalysisSchema,
 	fuzzBuildResultSchema,
 	fuzzRunResultSchema,
+	type PocGeneration,
+	pocGenerationSchema,
 	rulePlanSchema,
 	verificationSchema,
 	type Verification,
@@ -138,6 +145,10 @@ import {
 	type CandidateVerificationStageInput,
 	createVerifyingStageDefinition,
 } from "./scan/stages/candidate-verification.stage";
+import {
+	type CandidatePocStageInput,
+	createPocStageDefinition,
+} from "./scan/stages/candidate-poc.stage";
 import {
 	resolveScanProfileConcurrencySettingsFromTarget,
 	resolveStageAgentProfile,
@@ -450,6 +461,7 @@ type ScanStageQueueKind =
 	| "fuzz-build"
 	| "fuzz-run"
 	| "analysis-critic"
+	| "poc"
 	| "verification"
 	| "triage";
 
@@ -588,6 +600,7 @@ const obliterateScanStageGroupQueues = async (
 				"fuzz-build",
 				"fuzz-run",
 				"analysis-critic",
+				"poc",
 				"verification",
 				"triage",
 			] satisfies ScanStageQueueKind[]
@@ -651,6 +664,9 @@ const getFuzzRunQueue = (scanJobId: string) =>
 
 const getAnalysisCriticQueue = (scanJobId: string) =>
 	getScanStageQueue(scanJobId, "analysis-critic");
+
+const getPocGenerationQueue = (scanJobId: string) =>
+	getScanStageQueue(scanJobId, "poc");
 
 const getVerificationQueue = (scanJobId: string) =>
 	getScanStageQueue(scanJobId, "verification");
@@ -926,7 +942,8 @@ const readCandidateRecordFromTaskInput = (
 	if (
 		task.stageName === SCAN_STAGE_IDS.fuzzBuild ||
 		task.stageName === SCAN_STAGE_IDS.fuzzRun ||
-		task.stageName === SCAN_STAGE_IDS.analysisCritic
+		task.stageName === SCAN_STAGE_IDS.analysisCritic ||
+		task.stageName === SCAN_STAGE_IDS.pocGeneration
 	) {
 		return asTaskRecord(input?.candidate);
 	}
@@ -1154,6 +1171,25 @@ const buildInProgressTaskView = (task: Task): InProgressTaskView | null => {
 				updatedAt: task.updatedAt,
 			};
 		}
+		case SCAN_STAGE_IDS.pocGeneration: {
+			const candidate = readCandidateRecordFromTaskInput(task);
+			return {
+				id: `poc-${task.taskId}`,
+				taskId: task.taskId,
+				title: readString(candidate, "title") || task.name,
+				subtitle:
+					joinTaskSubtitle(
+						formatTaskLocation(
+							readString(candidate, "filePath"),
+							readNumber(candidate, "line"),
+						),
+						readString(candidate, "vulnerabilityType"),
+					) || "-",
+				stage: "verifying",
+				startedAt: task.startedAt,
+				updatedAt: task.updatedAt,
+			};
+		}
 		case SCAN_STAGE_IDS.verification: {
 			const candidate = readCandidateRecordFromTaskInput(task);
 			return {
@@ -1328,6 +1364,12 @@ const listQueuePendingCountsByScanJobId = async (
 			queue: getAnalysisCriticQueue(scanJobId),
 		},
 		{
+			id: "poc",
+			title: SCAN_STAGE_METADATA.pocGeneration.name,
+			stageName: SCAN_STAGE_IDS.pocGeneration,
+			queue: getPocGenerationQueue(scanJobId),
+		},
+		{
 			id: "verification",
 			title: SCAN_STAGE_METADATA.verification.name,
 			stageName: SCAN_STAGE_IDS.verification,
@@ -1456,6 +1498,7 @@ const RERUNNABLE_TASK_STAGE_NAMES = new Set<Task["stageName"]>([
 	SCAN_STAGE_IDS.fuzzBuild,
 	SCAN_STAGE_IDS.fuzzRun,
 	SCAN_STAGE_IDS.analysisCritic,
+	SCAN_STAGE_IDS.pocGeneration,
 	SCAN_STAGE_IDS.verification,
 	SCAN_STAGE_IDS.triage,
 ]);
@@ -1653,10 +1696,52 @@ const resolveCheckoutDockerBuildResourceOptions = () => {
 	const memory = process.env.DOKPLOY_SCAN_CHECKOUT_BUILD_MEMORY?.trim() || "";
 	const memorySwap =
 		process.env.DOKPLOY_SCAN_CHECKOUT_BUILD_MEMORY_SWAP?.trim() || "";
+	const buildProxy =
+		process.env.DOKPLOY_SCAN_CHECKOUT_BUILD_PROXY?.trim() || "";
+	const defaultCheckoutBuildNoProxy = [
+		"localhost",
+		"127.0.0.1",
+		"::1",
+		"mirrors.ustc.edu.cn",
+		"mirrors.tuna.tsinghua.edu.cn",
+		"pypi.tuna.tsinghua.edu.cn",
+		"registry.npmmirror.com",
+	].join(",");
+	const noProxy =
+		process.env.DOKPLOY_SCAN_CHECKOUT_BUILD_NO_PROXY?.trim() ||
+		defaultCheckoutBuildNoProxy;
 	const env = {
 		...process.env,
 		DOCKER_BUILDKIT: dockerBuildkit,
+		...(buildProxy
+			? {
+					HTTP_PROXY: buildProxy,
+					HTTPS_PROXY: buildProxy,
+					http_proxy: buildProxy,
+					https_proxy: buildProxy,
+					NO_PROXY: noProxy,
+					no_proxy: noProxy,
+				}
+			: {}),
 	};
+	const proxyArgs = buildProxy
+		? [
+				"--network",
+				"host",
+				"--build-arg",
+				`HTTP_PROXY=${buildProxy}`,
+				"--build-arg",
+				`HTTPS_PROXY=${buildProxy}`,
+				"--build-arg",
+				`http_proxy=${buildProxy}`,
+				"--build-arg",
+				`https_proxy=${buildProxy}`,
+				"--build-arg",
+				`NO_PROXY=${noProxy}`,
+				"--build-arg",
+				`no_proxy=${noProxy}`,
+			]
+		: [];
 
 	if (!memory || dockerBuildkit !== "0") {
 		const logMessage =
@@ -1664,13 +1749,16 @@ const resolveCheckoutDockerBuildResourceOptions = () => {
 				? `[checkout] memory limit requested but ignored because DOCKER_BUILDKIT=${dockerBuildkit || "<unset>"}; set DOCKER_BUILDKIT=0 to use --memory with the legacy docker builder\n`
 				: null;
 		return {
-			args: [] as string[],
+			args: proxyArgs,
 			env,
-			logMessage,
+			logMessage:
+				(buildProxy
+					? `[checkout] using host network with build proxy ${buildProxy}\n`
+					: "") + (logMessage || ""),
 		};
 	}
 
-	const args = ["--memory", memory];
+	const args = [...proxyArgs, "--memory", memory];
 	if (memorySwap) {
 		args.push("--memory-swap", memorySwap);
 	}
@@ -1679,6 +1767,9 @@ const resolveCheckoutDockerBuildResourceOptions = () => {
 		args,
 		env,
 		logMessage:
+			(buildProxy
+				? `[checkout] using host network with build proxy ${buildProxy}\n`
+				: "") +
 			`[checkout] using DOCKER_BUILDKIT=0 with memory limit ${memory}` +
 			(memorySwap ? ` and memory-swap ${memorySwap}` : "") +
 			"\n",
@@ -2115,6 +2206,9 @@ const resolveCurrentDockerNetworkName = async () => {
 };
 
 const resolveCurrentDockerNetworkArg = async () => {
+	if (getScanRuntimeNetworkMode() === "host") {
+		return "--network host";
+	}
 	const networkName = await resolveCurrentDockerNetworkName();
 	return networkName ? `--network ${networkName}` : "";
 };
@@ -5036,6 +5130,7 @@ const resolveStageGraphAgentKind = (stageName: string): StageAgentKind => {
 		case SCAN_STAGE_IDS.fuzzBuild:
 		case SCAN_STAGE_IDS.fuzzRun:
 		case SCAN_STAGE_IDS.analysisCritic:
+		case SCAN_STAGE_IDS.pocGeneration:
 			return "analysis";
 		case SCAN_STAGE_IDS.verification:
 		case SCAN_STAGE_IDS.triage:
@@ -5058,6 +5153,7 @@ const FULL_SCAN_STAGE_GRAPH_STAGES = [
 	SCAN_STAGE_METADATA.functionScan,
 	SCAN_STAGE_METADATA.analysis,
 	SCAN_STAGE_METADATA.analysisCritic,
+	SCAN_STAGE_METADATA.pocGeneration,
 	SCAN_STAGE_METADATA.verification,
 	SCAN_STAGE_METADATA.triage,
 ] as const;
@@ -5069,6 +5165,7 @@ const DELTA_SCAN_STAGE_GRAPH_STAGES = [
 	SCAN_STAGE_METADATA.fuzzBuild,
 	SCAN_STAGE_METADATA.fuzzRun,
 	SCAN_STAGE_METADATA.analysisCritic,
+	SCAN_STAGE_METADATA.pocGeneration,
 	SCAN_STAGE_METADATA.verification,
 	SCAN_STAGE_METADATA.triage,
 ] as const;
@@ -5084,6 +5181,7 @@ const RULE_SCAN_STAGE_GRAPH_STAGES = [
 	SCAN_STAGE_METADATA.fuzzBuild,
 	SCAN_STAGE_METADATA.fuzzRun,
 	SCAN_STAGE_METADATA.analysisCritic,
+	SCAN_STAGE_METADATA.pocGeneration,
 	SCAN_STAGE_METADATA.verification,
 	SCAN_STAGE_METADATA.triage,
 ] as const;
@@ -5144,12 +5242,21 @@ const FULL_SCAN_STAGE_GRAPH_EDGES = [
 		isDefaultRoute: false,
 	},
 	{
-		id: "analyze-finding-to-verify-finding",
-		name: "analyze-finding-to-verify-finding",
+		id: "analyze-finding-to-generate-poc",
+		name: "analyze-finding-to-generate-poc",
 		source: SCAN_STAGE_IDS.analysis,
-		target: SCAN_STAGE_IDS.verification,
+		target: SCAN_STAGE_IDS.pocGeneration,
 		fork: false,
 		routeKey: "verification",
+		isDefaultRoute: false,
+	},
+	{
+		id: "generate-poc-to-verify-finding",
+		name: "generate-poc-to-verify-finding",
+		source: SCAN_STAGE_IDS.pocGeneration,
+		target: SCAN_STAGE_IDS.verification,
+		fork: false,
+		routeKey: null,
 		isDefaultRoute: false,
 	},
 	{
@@ -5283,6 +5390,7 @@ const resolveStaticStageConcurrency = (
 		case SCAN_STAGE_IDS.fuzzBuild:
 		case SCAN_STAGE_IDS.fuzzRun:
 		case SCAN_STAGE_IDS.analysisCritic:
+		case SCAN_STAGE_IDS.pocGeneration:
 		case "criticize":
 			return DEFAULT_ANALYSIS_CONCURRENCY;
 		case SCAN_STAGE_IDS.verification:
@@ -6347,6 +6455,7 @@ const buildFullScanPipeline = (context: FullScanPipelineContext) => {
 	const functionScanQueue = getFunctionScanQueue(scanJob.scanJobId);
 	const analysisQueue = getAnalysisQueue(scanJob.scanJobId);
 	const analysisCriticQueue = getAnalysisCriticQueue(scanJob.scanJobId);
+	const pocGenerationQueue = getPocGenerationQueue(scanJob.scanJobId);
 	const verificationQueue = getVerificationQueue(scanJob.scanJobId);
 	const triageQueue = getTriageQueue(scanJob.scanJobId);
 	const repositoryStage =
@@ -6443,7 +6552,7 @@ const buildFullScanPipeline = (context: FullScanPipelineContext) => {
 			id: SCAN_STAGE_METADATA.moduleScan.id,
 			name: SCAN_STAGE_METADATA.moduleScan.name,
 			persistent: false,
-			reuseContainer: true,
+			reuseContainer: false,
 			queue: createStageQueueBinding({
 				queue: moduleScanQueue,
 				getGroupQueue: (groupInstanceId) =>
@@ -6606,6 +6715,46 @@ const buildFullScanPipeline = (context: FullScanPipelineContext) => {
 				},
 			}),
 		});
+	const pocGenerationStage =
+		createPocStageDefinition<FullScanPipelineContext>({
+			id: SCAN_STAGE_METADATA.pocGeneration.id,
+			name: SCAN_STAGE_METADATA.pocGeneration.name,
+			persistent: true,
+			reuseContainer: true,
+			queue: createStageQueueBinding({
+				queue: pocGenerationQueue,
+				getGroupQueue: (groupInstanceId) =>
+					getScanStageGroupQueue(scanJob.scanJobId, groupInstanceId, "poc"),
+				obliterateGroupQueue: (groupInstanceId) =>
+					obliterateScanStageGroupQueue(
+						scanJob.scanJobId,
+						groupInstanceId,
+						"poc",
+					),
+				ownsInputId: async (ctx, inputId, _jobData, _jobId, scope) => {
+					const task = await findTaskByIdRepo(inputId).catch(() => null);
+					return Boolean(
+						task &&
+							task.scanJobId === ctx.scanJob.scanJobId &&
+							task.stageName === SCAN_STAGE_IDS.pocGeneration &&
+							(await taskMatchesStageQueueScope(task, scope?.groupInstanceId)),
+					);
+				},
+				loadInput: async (ctx, inputId) => {
+					const task = await findTaskByIdRepo(inputId).catch(() => null);
+					if (
+						!task ||
+						task.scanJobId !== ctx.scanJob.scanJobId ||
+						task.stageName !== SCAN_STAGE_IDS.pocGeneration ||
+						task.status !== "pending" ||
+						!task.input
+					) {
+						return undefined;
+					}
+					return task.input as CandidatePocStageInput;
+				},
+			}),
+		});
 	const verifyingStage =
 		createVerifyingStageDefinition<FullScanPipelineContext>({
 			id: SCAN_STAGE_METADATA.verification.id,
@@ -6697,6 +6846,7 @@ const buildFullScanPipeline = (context: FullScanPipelineContext) => {
 		functionStage,
 		analysisStage,
 		analysisCriticStage,
+		pocGenerationStage,
 		verifyingStage,
 		triageStage,
 	] as const;
@@ -7107,13 +7257,13 @@ const buildFullScanPipeline = (context: FullScanPipelineContext) => {
 		createPipelineEdge<
 			FullScanPipelineContext,
 			typeof analysisStage,
-			CandidateVerificationStageInput,
-			typeof verifyingStage,
+			CandidatePocStageInput,
+			typeof pocGenerationStage,
 			FinalAnalysis
 		>({
-			name: "analyze-finding-to-verify-finding",
+			name: "analyze-finding-to-generate-poc",
 			from: analysisStage,
-			to: verifyingStage,
+			to: pocGenerationStage,
 			fork: false,
 			route: { key: "verification" },
 			outputSchema: finalAnalysisSchema,
@@ -7173,10 +7323,10 @@ const buildFullScanPipeline = (context: FullScanPipelineContext) => {
 				const taskIds: string[] = [];
 				for (const _manifestInput of nextInputObjects) {
 					const taskId = createShortTaskId();
-					const taskName = `Candidate Verification: ${candidate.title}`;
+					const taskName = `Generate PoC: ${candidate.title}`;
 					const toTaskDir = await resolveFullScanTaskRuntimeDir(context, {
 						taskId,
-						stageName: SCAN_STAGE_IDS.verification,
+						stageName: SCAN_STAGE_IDS.pocGeneration,
 						taskName,
 					});
 					const baseInput = await copyAnalysisBaseInputArtifacts({
@@ -7184,7 +7334,7 @@ const buildFullScanPipeline = (context: FullScanPipelineContext) => {
 						toTaskDir,
 						stageInput,
 					});
-					const downstreamInput: CandidateVerificationStageInput = {
+					const downstreamInput: CandidatePocStageInput = {
 						scanJob: baseInput.scanJob,
 						repositoryPath: baseInput.repositoryPath,
 						modulePath: baseInput.modulePath,
@@ -7193,6 +7343,105 @@ const buildFullScanPipeline = (context: FullScanPipelineContext) => {
 						analysisResultPath: await writeDownstreamInputArtifact({
 							toTaskDir,
 							toRelativePath: "inputs/final-analysis.json",
+							value: stageOutput,
+						}),
+					};
+					const task = await createTaskRepo({
+						taskId,
+						scanJobId: stageInput.scanJob.scanJobId,
+						parentTaskId: fromTaskId,
+						name: taskName,
+						stageName: SCAN_STAGE_IDS.pocGeneration,
+						input: downstreamInput,
+					});
+					taskIds.push(task.taskId);
+				}
+				return taskIds;
+			},
+		}),
+		createPipelineEdge<
+			FullScanPipelineContext,
+			typeof pocGenerationStage,
+			CandidateVerificationStageInput,
+			typeof verifyingStage,
+			PocGeneration
+		>({
+			name: "generate-poc-to-verify-finding",
+			from: pocGenerationStage,
+			to: verifyingStage,
+			fork: false,
+			outputSchema: pocGenerationSchema,
+			outputSchemaDescription: "Generated local PoC result",
+			transformOutput: async ({ stageInput }) => [
+				{
+					scanJob: stageInput.scanJob,
+					repositoryPath: stageInput.repositoryPath,
+					modulePath: stageInput.modulePath,
+					functionPath: stageInput.functionPath,
+					candidatePath: stageInput.candidatePath,
+					analysisResultPath: stageInput.analysisResultPath,
+					pocResultPath: "",
+				},
+			],
+			createTasks: async ({
+				fromTaskId,
+				stageInput,
+				stageOutput,
+				nextInputObjects,
+			}) => {
+				const fromTask = await findTaskByIdRepo(fromTaskId);
+				const fromTaskDir = await resolveExistingFullScanTaskRuntimeDir(
+					context,
+					fromTask,
+				);
+				const candidate = await readTaskJsonArtifact<CanonicalCandidate>({
+					taskDir: fromTaskDir,
+					containerPath: stageInput.candidatePath,
+				});
+				const taskIds: string[] = [];
+				for (const _downstreamInput of nextInputObjects) {
+					const taskId = createShortTaskId();
+					const taskName = `Candidate Verification: ${candidate.title}`;
+					const toTaskDir = await resolveFullScanTaskRuntimeDir(context, {
+						taskId,
+						stageName: SCAN_STAGE_IDS.verification,
+						taskName,
+					});
+					const downstreamInput: CandidateVerificationStageInput = {
+						scanJob: stageInput.scanJob,
+						repositoryPath: await copyArtifactToDownstreamInput({
+							fromTaskDir,
+							fromPath: stageInput.repositoryPath,
+							toTaskDir,
+							toRelativePath: "inputs/repository.json",
+						}),
+						modulePath: await copyArtifactToDownstreamInput({
+							fromTaskDir,
+							fromPath: stageInput.modulePath,
+							toTaskDir,
+							toRelativePath: "inputs/module.json",
+						}),
+						functionPath: await copyArtifactToDownstreamInput({
+							fromTaskDir,
+							fromPath: stageInput.functionPath,
+							toTaskDir,
+							toRelativePath: "inputs/target.json",
+						}),
+						candidatePath: await copyArtifactToDownstreamInput({
+							fromTaskDir,
+							fromPath: stageInput.candidatePath,
+							toTaskDir,
+							toRelativePath: "inputs/candidate.json",
+						}),
+						analysisResultPath: await copyArtifactToDownstreamInput({
+							fromTaskDir,
+							fromPath: stageInput.analysisResultPath,
+							toTaskDir,
+							toRelativePath: "inputs/final-analysis.json",
+						}),
+						pocResultPath: await writeDownstreamInputArtifact({
+							toTaskDir,
+							toRelativePath: "inputs/poc-result.json",
 							value: stageOutput,
 						}),
 					};
@@ -8908,6 +9157,18 @@ const enqueueAnalysisCriticTask = async (
 	});
 };
 
+const enqueuePocGenerationTask = async (
+	scanJobId: string,
+	pocGenerationTaskId: string,
+) => {
+	const pocGenerationQueue = getPocGenerationQueue(scanJobId);
+	await pocGenerationQueue.add("poc", pocGenerationTaskId, {
+		jobId: buildQueueTaskJobId(pocGenerationQueue.name, pocGenerationTaskId),
+		removeOnComplete: true,
+		removeOnFail: true,
+	});
+};
+
 const enqueueRuleStageTask = async (
 	scanJobId: string,
 	taskId: string,
@@ -8974,6 +9235,9 @@ const enqueueRetriedTask = async (scanJobId: string, task: Task) => {
 		case SCAN_STAGE_IDS.analysisCritic:
 		case "criticize":
 			await enqueueAnalysisCriticTask(scanJobId, task.taskId);
+			return;
+		case SCAN_STAGE_IDS.pocGeneration:
+			await enqueuePocGenerationTask(scanJobId, task.taskId);
 			return;
 		case SCAN_STAGE_IDS.verification:
 		case "verify":
@@ -9130,6 +9394,19 @@ const removeQueuedTaskForRetry = async (scanJobId: string, task: Task) => {
 				).map((jobId) =>
 					forceRemoveStageQueueJob(
 						getAnalysisCriticQueue(scanJobId),
+						jobId,
+					).catch(() => {}),
+				),
+			);
+			return;
+		case SCAN_STAGE_IDS.pocGeneration:
+			await Promise.all(
+				buildKnownQueueJobIdsForTask(
+					getPocGenerationQueue(scanJobId),
+					task,
+				).map((jobId) =>
+					forceRemoveStageQueueJob(
+						getPocGenerationQueue(scanJobId),
 						jobId,
 					).catch(() => {}),
 				),
@@ -10213,6 +10490,7 @@ export const startCandidateReviewContainer = async (input: {
 
 	const allEnvPairs = [
 		...getGlobalContainerEnvironmentPairs(),
+		...getScanRuntimeProxyEnvironmentPairs(),
 		...parseAgentProfileEnvPairs(repositoryProfile),
 	];
 	const dockerEnvArgs = allEnvPairs
@@ -10235,6 +10513,7 @@ export const startCandidateReviewContainer = async (input: {
 		.filter(Boolean)
 		.join(" ");
 	const containerNetworkArg = await resolveCurrentDockerNetworkArg();
+	const hostGatewayArg = getScanRuntimeDockerHostGatewayArg();
 	const codexHomeMountArg =
 		buildReviewContainerCodexHomeMountArg(repositoryProfile);
 	const agentsDir = await resolveAgentsDirectory();
@@ -10242,7 +10521,7 @@ export const startCandidateReviewContainer = async (input: {
 	try {
 		await execAsync(`docker rm -f ${containerName}`).catch(() => {});
 		await execAsync(
-			`docker run -d -i -t --init --name ${containerName} ${containerNetworkArg} ${buildNamespaceEnabledContainerArgs()} ${mountArgs} ${codexHomeMountArg} ${dockerEnvArgs} ${executionContext.imageTag} bash -lc "mkdir -p /root/.codex '${reviewContainerDir}' && sleep infinity"`,
+			`docker run -d -i -t --init --name ${containerName} ${containerNetworkArg} ${hostGatewayArg} ${buildNamespaceEnabledContainerArgs()} ${mountArgs} ${codexHomeMountArg} ${dockerEnvArgs} ${executionContext.imageTag} bash -lc "mkdir -p /root/.codex '${reviewContainerDir}' && sleep infinity"`,
 		);
 		await copyCodexAssetsToContainerHome(
 			containerName,

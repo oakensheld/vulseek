@@ -24,6 +24,7 @@ export type StartSandboxAgentServerInput = {
 	stageDirInContainer: string;
 	envPairs?: string[];
 	homeDir?: string;
+	networkMode?: "host";
 };
 
 export type PrepareSandboxAgentRuntimeResult = {

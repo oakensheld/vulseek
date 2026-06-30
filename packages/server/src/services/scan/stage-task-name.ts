@@ -64,6 +64,7 @@ export const resolveStageTaskName = <TInput>(
 		case "run-fuzzer":
 		case "criticize":
 		case "critique-finding":
+		case "generate-poc":
 			return typeof record?.candidate === "object" &&
 				record.candidate &&
 				"title" in record.candidate &&

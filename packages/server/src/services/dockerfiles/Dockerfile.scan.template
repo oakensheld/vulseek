@@ -286,6 +286,13 @@ RUN set -eux; \
 
 FROM tools AS final
 
+ENV HTTP_PROXY= \
+    HTTPS_PROXY= \
+    NO_PROXY= \
+    http_proxy= \
+    https_proxy= \
+    no_proxy=
+
 COPY --from=codex-acp-builder /tmp/dokploy-codex-acp /usr/local/bin/dokploy-codex-acp
 RUN install -m 0755 /usr/local/bin/dokploy-codex-acp \
       /root/.local/share/sandbox-agent/bin/agent_processes/codex-acp \

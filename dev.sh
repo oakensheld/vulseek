@@ -161,10 +161,8 @@ build_image() {
     local build_https_proxy="${https_proxy:-${HTTPS_PROXY:-}}"
     local build_all_proxy="${all_proxy:-${ALL_PROXY:-}}"
     local build_no_proxy="${no_proxy:-${NO_PROXY:-}}"
-    build_http_proxy="$(rewrite_proxy_host "$build_http_proxy")"
-    build_https_proxy="$(rewrite_proxy_host "$build_https_proxy")"
-    build_all_proxy="$(rewrite_proxy_host "$build_all_proxy")"
     docker build --progress=plain \
+        --network=host \
         --build-arg http_proxy="$build_http_proxy" \
         --build-arg https_proxy="$build_https_proxy" \
         --build-arg all_proxy="$build_all_proxy" \

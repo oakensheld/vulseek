@@ -776,6 +776,32 @@ const extractDriverExitCode = (stderrContent: string) => {
 	return match ? Number.parseInt(match[1] || "", 10) : null;
 };
 
+const extractDriverStderrErrorMessage = (stderrContent: string) => {
+	const acpWriteError = stderrContent.match(
+		/ACP write error:\s*Error:\s*([^\n]+)(?:[\s\S]*?\bcode:\s*'([^']+)')?/,
+	);
+	if (acpWriteError) {
+		const message = acpWriteError[1]?.trim();
+		const code = acpWriteError[2]?.trim();
+		if (message && code) {
+			return `ACP write error: ${message} (${code})`;
+		}
+		if (message) {
+			return `ACP write error: ${message}`;
+		}
+	}
+	if (stderrContent.includes("socket hang up")) {
+		return "ACP write error: socket hang up";
+	}
+	return null;
+};
+
+const isTransientDriverStderrError = (message: string | null) =>
+	Boolean(
+		message &&
+			(message.includes("socket hang up") || message.includes("ECONNRESET")),
+	);
+
 const hasDriverCompletedWithoutOutput = (stderrContent: string) =>
 	stderrContent.includes("[sandbox-agent-driver] prompt completed without output");
 
@@ -1641,7 +1667,10 @@ const isOutputEnvelope = (value: unknown): value is OutputEnvelope => {
 	);
 };
 
-const resolveStageRawOutput = async (ctx: StageContext) => {
+const resolveStageRawOutput = async (
+	ctx: StageContext,
+	options?: { allowOutputWithoutCompletedState?: boolean },
+) => {
 	const { jsonlPath, textPath, stderrPath, stdoutPath, statePath, outputPath } =
 		await getTaskRuntimePaths(ctx);
 	const [
@@ -1672,7 +1701,7 @@ const resolveStageRawOutput = async (ctx: StageContext) => {
 	const hasAgentOutput =
 		jsonlContent.trim().length > 0 || textContent.trim().length > 0;
 	const stateSummary = summarizeTaskState(stateContent);
-	if (!stateSummary.completedAt) {
+	if (!stateSummary.completedAt && !options?.allowOutputWithoutCompletedState) {
 		return {
 			rawOutput: null,
 			stderrContent,
@@ -3149,6 +3178,67 @@ const inspectActiveStageTask = async <TPipelineContext extends PipelineContext>(
 		const { jsonlPath } = await getTaskRuntimePaths(stageCtx);
 		const jsonRpcErrorMessage =
 			await readLastJsonRpcErrorMessageFromJsonl(jsonlPath);
+		const driverStderrErrorMessage =
+			extractDriverStderrErrorMessage(rawStderrContent);
+		if (isTransientDriverStderrError(driverStderrErrorMessage)) {
+			await sleep(3000);
+			const recoveredOutput = await resolveStageRawOutput(stageCtx, {
+				allowOutputWithoutCompletedState: true,
+			}).catch(() => null);
+			if (recoveredOutput?.rawOutput !== null && recoveredOutput?.rawOutput) {
+				try {
+					const output = await prepareStageSuccess(
+						stageState.stage,
+						runtime.ctx,
+						stageCtx,
+						input,
+						recoveredOutput.rawOutput,
+					);
+					validateSelectedDownstreamOutput(
+						runtime,
+						stageState.stageName,
+						output,
+						recoveredOutput.routeKey,
+					);
+					const terminalUpdated = await persistTerminalSuccess(
+						stageState.stage,
+						runtime.ctx,
+						stageCtx,
+						recoveredOutput.rawOutput,
+						{
+							exitLane: recoveredOutput.hasExitSignal,
+							exitReason: recoveredOutput.hasExitSignal
+								? "agent_exit"
+								: undefined,
+							runtime,
+						},
+					);
+					if (terminalUpdated) {
+						await dispatchPipelineDownstream(
+							runtime,
+							stageState.stageName,
+							task.taskId,
+							input,
+							output,
+							recoveredOutput.routeKey,
+						);
+						await maybeMarkTaskStageGroupExited(task.taskId, runtime);
+						await refreshPipelineState(runtime.ctx).catch(() => {});
+					}
+					logInspectTiming("persist_driver_exit_recovered_success", stepStartedAt, {
+						exitCode,
+						driverStderrErrorMessage,
+					});
+					return true;
+				} catch (error) {
+					logInspectTiming("persist_driver_exit_recovery_failed", stepStartedAt, {
+						exitCode,
+						driverStderrErrorMessage,
+						errorMessage: getErrorMessage(error),
+					});
+				}
+			}
+		}
 		const driverExitMessage =
 			exitCode === 0
 				? "Sandbox agent driver exited before output.json completion"
@@ -3161,6 +3251,8 @@ const inspectActiveStageTask = async <TPipelineContext extends PipelineContext>(
 			new Error(
 				jsonRpcErrorMessage
 					? `${driverExitMessage}; ${jsonRpcErrorMessage}`
+					: driverStderrErrorMessage
+						? `${driverExitMessage}; ${driverStderrErrorMessage}`
 					: driverExitMessage,
 			),
 			{ exitLane: hasExitSignal },
@@ -3169,6 +3261,7 @@ const inspectActiveStageTask = async <TPipelineContext extends PipelineContext>(
 		logInspectTiming("persist_driver_exit_failure", stepStartedAt, {
 			exitCode,
 			jsonRpcErrorMessage,
+			driverStderrErrorMessage,
 		});
 		return true;
 	}

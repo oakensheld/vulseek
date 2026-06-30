@@ -18,6 +18,10 @@ export const recoverFullScanQueuesPipeline = async <
 		taskId: string;
 		status: string;
 	},
+	PocTask extends {
+		taskId: string;
+		status: string;
+	},
 	VerificationTask extends {
 		taskId: string;
 		status: string;
@@ -43,11 +47,16 @@ export const recoverFullScanQueuesPipeline = async <
 		functionTaskId: string,
 	) => Promise<unknown>;
 	loadAnalysisTasks: (scanJobId: string) => Promise<AnalysisTask[]>;
+	loadPocTasks: (scanJobId: string) => Promise<PocTask[]>;
 	loadVerificationTasks: (scanJobId: string) => Promise<VerificationTask[]>;
 	loadTriageTasks: (scanJobId: string) => Promise<TriageTask[]>;
 	enqueueAnalysisWork: (
 		scanJobId: string,
 		analysisTaskId: string,
+	) => Promise<unknown>;
+	enqueuePocWork: (
+		scanJobId: string,
+		pocTaskId: string,
 	) => Promise<unknown>;
 	enqueueVerificationWork: (
 		scanJobId: string,
@@ -70,6 +79,7 @@ export const recoverFullScanQueuesPipeline = async <
 	let moduleTasksEnqueued = 0;
 	let functionTasksEnqueued = 0;
 	let analysisTasksEnqueued = 0;
+	let pocTasksEnqueued = 0;
 	let verificationTasksEnqueued = 0;
 	let triageTasksEnqueued = 0;
 
@@ -125,6 +135,15 @@ export const recoverFullScanQueuesPipeline = async <
 				analysisTasksEnqueued += 1;
 			}
 
+			const pocTasks = await input.loadPocTasks(job.scanJobId);
+			for (const pocTask of pocTasks) {
+				if (pocTask.status !== "pending") {
+					continue;
+				}
+				await input.enqueuePocWork(job.scanJobId, pocTask.taskId);
+				pocTasksEnqueued += 1;
+			}
+
 			const verificationTasks = await input.loadVerificationTasks(job.scanJobId);
 			for (const verificationTask of verificationTasks) {
 				if (verificationTask.status !== "pending") {
@@ -150,6 +169,7 @@ export const recoverFullScanQueuesPipeline = async <
 				job.status !== "running" &&
 				job.status !== "pending" &&
 				(verificationTasks.some((task) => task.status === "pending") ||
+					pocTasks.some((task) => task.status === "pending") ||
 					analysisTasks.some((task) => task.status === "pending") ||
 					triageTasks.some((task) => task.status === "pending"))
 			) {
@@ -168,6 +188,7 @@ export const recoverFullScanQueuesPipeline = async <
 		moduleTasksEnqueued,
 		functionTasksEnqueued,
 		analysisTasksEnqueued,
+		pocTasksEnqueued,
 		verificationTasksEnqueued,
 		triageTasksEnqueued,
 	};

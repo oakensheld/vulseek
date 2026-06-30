@@ -18,12 +18,14 @@ module_json_path: {{moduleJsonPath}}
 target_json_path: {{functionJsonPath}}
 candidate_json_path: {{candidateJsonPath}}
 analysis_result_json_path: {{analysisResultJsonPath}}
+poc_result_json_path: {{pocResultJsonPath}}
 task_dir: {{taskDir}}
 write_verify_report_to: {{reportPath}}
 
 Use the installed skill named verify as your working method.
 The verify skill file is /workspace/repo/.agents/skills/verify/SKILL.md.
 Read the JSON files referenced above before verification.
+If poc_result_json_path is not none, inspect the generated PoC result and use it as additional evidence about trigger conditions, but still independently sanity-check the underlying code path.
 Do not repeat broad exploration. This stage is a sanity check only.
 Check whether the analysis report's factual claims, code paths, target descriptions, symbols, data-flow descriptions, and trigger/precondition descriptions really exist or basically hold in the repository.
 Do not judge security impact, exploitability, CVSS, EPSS, whether this is a bug, or whether it should be reported as a vulnerability. Those decisions belong to triage.

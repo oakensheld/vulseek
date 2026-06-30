@@ -58,6 +58,7 @@ const resolveStageAgentKindFromStageName = (
 		case SCAN_STAGE_IDS.fuzzBuild:
 		case SCAN_STAGE_IDS.fuzzRun:
 		case SCAN_STAGE_IDS.analysisCritic:
+		case SCAN_STAGE_IDS.pocGeneration:
 			return "analysis";
 		case SCAN_STAGE_IDS.verification:
 		case SCAN_STAGE_IDS.triage:
@@ -87,6 +88,8 @@ const resolveStageContainerPrefix = (stageName: string) => {
 			return "fuzz-run";
 		case SCAN_STAGE_IDS.analysisCritic:
 			return "critique-finding";
+		case SCAN_STAGE_IDS.pocGeneration:
+			return "generate-poc";
 		case SCAN_STAGE_IDS.verification:
 			return "verify-finding";
 		case SCAN_STAGE_IDS.triage:

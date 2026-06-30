@@ -120,10 +120,40 @@ const waitForSandboxAgentHealth = async (baseUrl: string) => {
 	);
 };
 
+const chooseSandboxAgentPort = (networkMode: StartSandboxAgentServerInput["networkMode"]) => {
+	if (networkMode !== "host") {
+		return DEFAULT_SANDBOX_AGENT_CONTAINER_PORT;
+	}
+	return 20000 + Math.floor(Math.random() * 30000);
+};
+
+const waitForSandboxAgentHealthInContainer = async (
+	containerName: string,
+	baseUrl: string,
+) => {
+	const script = [
+		`deadline=$((SECONDS + ${Math.ceil(DEFAULT_SANDBOX_AGENT_STARTUP_TIMEOUT_MS / 1000)}))`,
+		"last_error=''",
+		"while [ \"$SECONDS\" -lt \"$deadline\" ]; do",
+		"  for pathname in /health /v1/health; do",
+		`    if curl -fsS --max-time 2 '${baseUrl}'\"$pathname\" >/dev/null 2>/tmp/dokploy-sandbox-agent-health.err; then exit 0; fi`,
+		"    last_error=$(cat /tmp/dokploy-sandbox-agent-health.err 2>/dev/null || true)",
+		"  done",
+		"  sleep 0.5",
+		"done",
+		"echo \"Timed out waiting for sandbox-agent health check (${last_error:-no response})\" >&2",
+		"exit 1",
+	].join("\n");
+	await execAsync(
+		`docker exec ${containerName} bash -lc '${escapeSingleQuotes(script)}'`,
+	);
+};
+
 const startSandboxAgentServerInContainer = async (
 	input: StartSandboxAgentServerInput,
 ) => {
 	const artifacts = createSandboxAgentRuntimeArtifacts(input.stageDirPath);
+	const serverPort = chooseSandboxAgentPort(input.networkMode);
 
 	await fs
 		.writeFile(
@@ -168,43 +198,47 @@ const startSandboxAgentServerInContainer = async (
 		"pkill_existing_server",
 		"",
 		() =>
-			execAsync(
-				`docker exec ${input.containerName} bash -lc "pkill -f '[s]andbox-agent server --no-token --host 0.0.0.0 --port ${DEFAULT_SANDBOX_AGENT_CONTAINER_PORT}' 2>/dev/null || true"`,
-			),
+				execAsync(
+					`docker exec ${input.containerName} bash -lc "pkill -f '[s]andbox-agent server --no-token --host 0.0.0.0 --port ' 2>/dev/null || true"`,
+				),
 	);
 	await withSandboxBootstrapLog(
 		input.stageDirPath,
 		"start_server_process",
 		"",
 		() =>
-			execAsync(
-				`docker exec ${input.containerName} bash -lc ": > '${stageLogPath}' && ${exportLines}${exportLines ? "; " : ""}nohup sandbox-agent server --no-token --host 0.0.0.0 --port ${DEFAULT_SANDBOX_AGENT_CONTAINER_PORT} > '${stageLogPath}' 2>&1 < /dev/null & echo \\$! > '${stagePidPath}'"`,
-			),
+				execAsync(
+					`docker exec ${input.containerName} bash -lc ": > '${stageLogPath}' && ${exportLines}${exportLines ? "; " : ""}nohup sandbox-agent server --no-token --host 0.0.0.0 --port ${serverPort} > '${stageLogPath}' 2>&1 < /dev/null & echo \\$! > '${stagePidPath}'"`,
+				),
 	);
 
-	const containerIp = await withSandboxBootstrapLog(
-		input.stageDirPath,
-		"inspect_container_ip",
-		"",
-		() => inspectContainerIpAddress(input.containerName),
-	);
-	const baseUrl = `http://${containerIp}:${DEFAULT_SANDBOX_AGENT_CONTAINER_PORT}`;
+	const containerLocalHost = "127.0.0.1";
+	const baseUrl = `http://${containerLocalHost}:${serverPort}`;
 	await withSandboxBootstrapLog(
 		input.stageDirPath,
-		"wait_for_health",
+		"wait_for_health_in_container",
 		`base_url=${baseUrl}`,
-		() => waitForSandboxAgentHealth(baseUrl),
+		() => waitForSandboxAgentHealthInContainer(input.containerName, baseUrl),
 	);
 	const traefikProxy = await withSandboxBootstrapLog(
 		input.stageDirPath,
 		"configure_traefik_proxy",
 		"",
-		() =>
-			configureSandboxAgentTraefikProxy({
-				routeId: input.containerName,
-				targetHost: containerIp,
-				targetPort: DEFAULT_SANDBOX_AGENT_CONTAINER_PORT,
-			}),
+		async () => {
+			if (input.networkMode === "host") {
+				return { baseUrl };
+			}
+			try {
+				const containerIp = await inspectContainerIpAddress(input.containerName);
+				return await configureSandboxAgentTraefikProxy({
+					routeId: input.containerName,
+					targetHost: containerIp,
+					targetPort: serverPort,
+				});
+			} catch {
+				return { baseUrl };
+			}
+		},
 	);
 
 	return {
@@ -212,8 +246,8 @@ const startSandboxAgentServerInContainer = async (
 		server: {
 			baseUrl,
 			publicBaseUrl: traefikProxy.baseUrl,
-			host: containerIp,
-			port: DEFAULT_SANDBOX_AGENT_CONTAINER_PORT,
+			host: containerLocalHost,
+			port: serverPort,
 		},
 	};
 };
@@ -223,24 +257,25 @@ export const stopSandboxAgentServerInContainer = async (input: {
 }) => {
 	const script = [
 		`server_pattern='[s]andbox-agent server --no-token --host 0.0.0.0 --port ${DEFAULT_SANDBOX_AGENT_CONTAINER_PORT}'`,
+		`server_pattern_any='[s]andbox-agent server --no-token --host 0.0.0.0 --port '`,
 		"agent_process_pattern='[a]gent_processes/'",
 		"driver_pattern='[s]andbox-agent-driver\\.mjs'",
 		"echo '[sandbox-agent-stop] before'",
-		'pgrep -af "$server_pattern" || true',
+		'pgrep -af "$server_pattern_any" || true',
 		'pgrep -af "$agent_process_pattern" || true',
 		'pgrep -af "$driver_pattern" || true',
-		'pkill -TERM -f "$server_pattern" 2>/dev/null || true',
+		'pkill -TERM -f "$server_pattern_any" 2>/dev/null || true',
 		'pkill -TERM -f "$agent_process_pattern" 2>/dev/null || true',
 		'pkill -TERM -f "$driver_pattern" 2>/dev/null || true',
 		"for i in {1..20}; do",
-		'  if ! pgrep -f "$server_pattern" >/dev/null && ! pgrep -f "$agent_process_pattern" >/dev/null && ! pgrep -f "$driver_pattern" >/dev/null; then exit 0; fi',
+		'  if ! pgrep -f "$server_pattern_any" >/dev/null && ! pgrep -f "$agent_process_pattern" >/dev/null && ! pgrep -f "$driver_pattern" >/dev/null; then exit 0; fi',
 		"  sleep 0.1",
 		"done",
-		'pkill -KILL -f "$server_pattern" 2>/dev/null || true',
+		'pkill -KILL -f "$server_pattern_any" 2>/dev/null || true',
 		'pkill -KILL -f "$agent_process_pattern" 2>/dev/null || true',
 		'pkill -KILL -f "$driver_pattern" 2>/dev/null || true',
 		"echo '[sandbox-agent-stop] after'",
-		'pgrep -af "$server_pattern" || true',
+		'pgrep -af "$server_pattern_any" || true',
 		'pgrep -af "$agent_process_pattern" || true',
 		'pgrep -af "$driver_pattern" || true',
 	].join("\n");
@@ -266,11 +301,12 @@ export const prepareSandboxAgentRuntime = async (input: {
 	containerName: string;
 	stageDirPath: string;
 	stageDirInContainer: string;
-	provider: string;
-	envPairs?: string[];
-	homeDir?: string;
-	reuseExisting?: boolean;
-}): Promise<PrepareSandboxAgentRuntimeResult> => {
+		provider: string;
+		envPairs?: string[];
+		homeDir?: string;
+		reuseExisting?: boolean;
+		networkMode?: "host";
+	}): Promise<PrepareSandboxAgentRuntimeResult> => {
 	const normalizedProvider = coerceProvider(input.provider);
 	if (!normalizedProvider) {
 		throw new Error(

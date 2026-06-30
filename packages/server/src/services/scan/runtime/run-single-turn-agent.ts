@@ -7,7 +7,12 @@ import { getAgentProfileById } from "../../ai";
 import { findApplicationById } from "../../application";
 import { findComposeById } from "../../compose";
 import { execAsync } from "../../../utils/process/execAsync";
-import { getGlobalContainerEnvironmentPairs } from "../../../utils/docker/utils";
+import {
+	getGlobalContainerEnvironmentPairs,
+	getScanRuntimeDockerHostGatewayArg,
+	getScanRuntimeNetworkMode,
+	getScanRuntimeProxyEnvironmentPairs,
+} from "../../../utils/docker/utils";
 import { prepareSandboxAgentRuntime } from "../../sandbox-agent/runtime";
 import {
 	createCodexRuntimeArtifacts,
@@ -128,6 +133,9 @@ const resolveCurrentDockerNetworkName = async () => {
 };
 
 const resolveCurrentDockerNetworkArg = async () => {
+	if (getScanRuntimeNetworkMode() === "host") {
+		return "--network host";
+	}
 	const networkName = await resolveCurrentDockerNetworkName();
 	return networkName ? `--network ${networkName}` : "";
 };
@@ -1134,6 +1142,7 @@ const resolveStageContainerRuntime = async (input: StageContainerInput) => {
 	await fs.mkdir(input.stageDirPath, { recursive: true });
 	const containerEnvPairs = [
 		...getGlobalContainerEnvironmentPairs(),
+		...getScanRuntimeProxyEnvironmentPairs(),
 		`VULSEEK_PROJECT_PROFILE_DIR=${mountedProfileDir}`,
 		`VULSEEK_PROJECT_CACHE_DIR=${path.posix.join(mountedProfileDir, "cache")}`,
 	];
@@ -1176,6 +1185,7 @@ const resolveStageContainerRuntime = async (input: StageContainerInput) => {
 			dockerMountArg: `-v '${escapeSingleQuotes(hostProfileDir)}':${mountedProfileDir}`,
 		},
 		agentHomeHostMountArg: buildAgentHomeHostMountArg(input.agentProfile),
+		hostGatewayArg: getScanRuntimeDockerHostGatewayArg(),
 		agentHome: {
 			codexContainerDir: CODEX_HOME_IN_CONTAINER,
 			claudeContainerDir: CLAUDE_HOME_IN_CONTAINER,
@@ -1265,7 +1275,7 @@ export const startContainer = async (input: StageContainerInput) => {
 				containerName: input.containerName,
 				taskId: input.taskId,
 				logPath,
-				command: `docker run -d --init --name ${input.containerName} ${runtime.containerNetworkArg} ${buildNamespaceEnabledContainerArgs()} ${runtime.taskRuntimeMount.dockerMountArg} ${runtime.agentHomeHostMountArg} ${runtime.containerEnvArgs} ${runtime.imageTag} bash -lc "mkdir -p '${input.stageRootInContainer}' '${runtime.agentHome.codexContainerDir}/skills' '${runtime.agentHome.claudeContainerDir}' && sleep infinity"`,
+				command: `docker run -d --init --name ${input.containerName} ${runtime.containerNetworkArg} ${runtime.hostGatewayArg} ${buildNamespaceEnabledContainerArgs()} ${runtime.taskRuntimeMount.dockerMountArg} ${runtime.agentHomeHostMountArg} ${runtime.containerEnvArgs} ${runtime.imageTag} bash -lc "mkdir -p '${input.stageRootInContainer}' '${runtime.agentHome.codexContainerDir}/skills' '${runtime.agentHome.claudeContainerDir}' && sleep infinity"`,
 			}),
 	);
 
@@ -4014,11 +4024,12 @@ export const runSingleTurnAgentInContainer = async (
 				containerName: input.containerName,
 				stageDirPath: input.stageDirPath,
 				stageDirInContainer: input.stageRootInContainer,
-				provider: input.agentProfile?.provider || "codex",
-				homeDir: "/root",
-				envPairs:
-					agentProvider === "claude_code" && input.agentProfile
-						? buildClaudeEnvPairs(
+					provider: input.agentProfile?.provider || "codex",
+					homeDir: "/root",
+					networkMode: getScanRuntimeNetworkMode() || undefined,
+					envPairs:
+						agentProvider === "claude_code" && input.agentProfile
+							? buildClaudeEnvPairs(
 								input.agentProfile,
 								taskAgentHome.agentHomePathInContainer,
 							).concat([
